@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.14.2](https://github.com/ocsjs/ocs-desktop/compare/v3.14.1...v3.14.2) (2026-12-19)
+
+
+### 🐛 问题修复
+
+* macOS 更新改为引导式手动安装，修复 ZIP file not provided（[#121](https://github.com/ocsjs/ocs-desktop/issues/121)） ([c945659](https://github.com/ocsjs/ocs-desktop/commit/c9456598221044f621cb2e78f234520ce5394fae))
+
 ## [3.14.1](https://github.com/ocsjs/ocs-desktop/compare/v3.14.0...v3.14.1) (2026-12-19)
 
 
