@@ -3,6 +3,7 @@ import { app, BrowserWindow, nativeImage, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { createFramelessDialog } from './ui/frameless-dialog';
+import { getProjectPath } from './utils';
 
 /**
  * 窗口图标路径：
@@ -10,7 +11,10 @@ import { createFramelessDialog } from './ui/frameless-dialog';
  * Windows 使用 .ico；macOS 窗口图标由系统 Dock/包内 icns 负责。
  */
 function windowIconPath() {
-	return process.platform === 'linux' ? path.resolve('./public/icons/256.png') : path.resolve('./public/favicon.ico');
+	const root = getProjectPath();
+	return process.platform === 'linux'
+		? path.join(root, 'public', 'icons', '256.png')
+		: path.join(root, 'public', 'favicon.ico');
 }
 
 export function createWindow() {

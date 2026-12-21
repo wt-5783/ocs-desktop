@@ -5,17 +5,18 @@ import { sendToRenderer } from '../ipc/events';
 
 export function globalListenerRegister(win: BrowserWindow) {
 	app.on('second-instance', (e, argv) => {
-		if (win && !win.isDestroyed() && process.platform === 'win32') {
+		if (win && !win.isDestroyed()) {
 			if (win.isMinimized()) {
 				win.restore();
 			}
-			if (win.isVisible()) {
-				win.focus();
-			} else {
+			if (!win.isVisible()) {
 				win.show();
 			}
-			const file = getFileInArguments(argv);
-			sendToRenderer(win.webContents, 'open-file', file);
+			win.focus();
+			const file = getFileInArguments([...argv]);
+			if (file || process.platform === 'win32') {
+				sendToRenderer(win.webContents, 'open-file', file);
+			}
 		}
 	});
 
