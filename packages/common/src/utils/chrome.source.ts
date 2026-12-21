@@ -38,11 +38,11 @@ export const BUILTIN_CHROME_SHA256: Record<CftPlatform, string> = {
 
 /**
  * linux-arm64 内置浏览器下载地址。
- * Google 不为该平台发布 CfT，此 zip 托管在 fork Release。
+ * Google 不为该平台发布 CfT，此 zip 镜像托管在本 fork 的 arm64-chromium Release。
  * 上游若改挂自己的 Release / CDN，替换此直链后需同步校验 sha256。
  */
 export const LINUX_ARM64_CHROME_URL =
-	'https://github.com/KevinXu07/ocs-desktop/releases/download/arm64-chromium/chrome-linux-arm64.zip';
+	'https://github.com/wt-5783/ocs-desktop/releases/download/arm64-chromium/chrome-linux-arm64.zip';
 
 /** 将 Node 进程平台/架构解析为 CfT 官方平台标识 */
 export function resolveCftPlatform(
