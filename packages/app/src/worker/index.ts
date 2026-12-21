@@ -1182,6 +1182,33 @@ export async function launchBrowser({
 				);
 			}
 
+			// Linux ARM64 内置 Chromium（chromium-v4l2）：默认合并开启 V4L2 硬件视频解码特性，
+			// 同时保留 Playwright 的 CDPScreenshotNewSurface 与用户自定义的 --enable-features，避免后者覆盖前者
+			const filteredArgs = [...args];
+			let arm64FeatureArgs: string[] = [];
+			if (process.platform === 'linux' && process.arch === 'arm64') {
+				const requiredFeatures = [
+					'CDPScreenshotNewSurface',
+					'AcceleratedVideoDecoder',
+					'PreferV4L2VideoAcceleration'
+				];
+				const extraFeatures: string[] = [];
+				for (let i = filteredArgs.length - 1; i >= 0; i--) {
+					const item = filteredArgs[i];
+					if (typeof item === 'string' && item.startsWith('--enable-features=')) {
+						extraFeatures.unshift(
+							...item
+								.slice('--enable-features='.length)
+								.split(',')
+								.filter(Boolean)
+						);
+						filteredArgs.splice(i, 1);
+					}
+				}
+				const mergedFeatures = Array.from(new Set([...requiredFeatures, ...extraFeatures]));
+				arm64FeatureArgs = [`--enable-features=${mergedFeatures.join(',')}`];
+			}
+
 			chromium
 				.launchPersistentContext(userDataDir, {
 					headless,
@@ -1210,9 +1237,10 @@ export async function launchBrowser({
 									process.env.DISPLAY ? '--ozone-platform-hint=auto' : '--ozone-platform=wayland'
 							  ]
 							: []),
+						...arm64FeatureArgs,
 						// 浏览器增强（防休眠/防冻结）附加参数，开关关闭时为空数组
 						...formatBrowserEnhancementArgs(config),
-						...args,
+						...filteredArgs,
 						// 指定语言时置于外部参数之后避免被覆盖；跟随系统时不注入 --lang
 						...(locale ? [`--lang=${locale}`] : [])
 					]

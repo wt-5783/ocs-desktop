@@ -27,8 +27,7 @@ concurrency:
 env:
   ARM64_CHROMIUM_TAG: arm64-chromium
   ARM64_CHROMIUM_ASSET: chrome-linux-arm64.zip
-  ARM64_CHROMIUM_SHA256: e9549315967f05e608478bc377e7b37cdec21ef86105277e185902437009068c
-  ARM64_CHROMIUM_SOURCE_URL: https://github.com/KevinXu07/ocs-desktop/releases/download/arm64-chromium/chrome-linux-arm64.zip
+  ARM64_CHROMIUM_SHA256: 210ac14e8922063276b15f1f87bedbb6a7ddfa2f4dee4e78d0f0b1b80777e5c3
 
 jobs:
   prepare:
@@ -47,36 +46,18 @@ jobs:
           ref: arm64
           fetch-depth: 0
 
-      - name: Ensure arm64-chromium mirror Release exists
+      - name: Verify arm64-chromium Release asset exists and matches SHA256
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view "$ARM64_CHROMIUM_TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ARM64_CHROMIUM_ASSET"; then
-            echo "✔ Mirror release '${ARM64_CHROMIUM_TAG}' already contains ${ARM64_CHROMIUM_ASSET}."
+          DIGEST="$(gh release view "$ARM64_CHROMIUM_TAG" --json assets --jq ".assets[] | select(.name == \"${ARM64_CHROMIUM_ASSET}\") | .digest" 2>/dev/null || true)"
+          if [ "$DIGEST" = "sha256:${ARM64_CHROMIUM_SHA256}" ]; then
+            echo "✔ Release '${ARM64_CHROMIUM_TAG}' contains ${ARM64_CHROMIUM_ASSET} with matching SHA256."
             exit 0
           fi
-
-          echo "==> Downloading ${ARM64_CHROMIUM_ASSET} from upstream PR #113 release..."
-          curl -fL --retry 3 -o "/tmp/${ARM64_CHROMIUM_ASSET}" "$ARM64_CHROMIUM_SOURCE_URL"
-          ACTUAL_SHA="$(sha256sum "/tmp/${ARM64_CHROMIUM_ASSET}" | awk '{print $1}')"
-          if [ "$ACTUAL_SHA" != "$ARM64_CHROMIUM_SHA256" ]; then
-            echo "✘ SHA256 mismatch: expected ${ARM64_CHROMIUM_SHA256}, got ${ACTUAL_SHA}" >&2
-            exit 1
-          fi
-
-          if ! gh release view "$ARM64_CHROMIUM_TAG" >/dev/null 2>&1; then
-            MIRROR_NOTES="$(printf 'Mirrored linux-arm64 builtin Chromium 137.0.7151.55 for OCS Desktop (originally built for [ocsjs/ocs-desktop#113](https://github.com/ocsjs/ocs-desktop/pull/113) by KevinXu07).\n\n- Layout: `chrome-linux-arm64/chrome`\n- RUNPATH: `$ORIGIN`\n- Highest glibc symbol: 2.25 (Debian 11 sysroot, stripped)\n- `--load-extension` retained\n- SHA256: `%s`\n' "$ARM64_CHROMIUM_SHA256")"
-            gh release create "$ARM64_CHROMIUM_TAG" "/tmp/${ARM64_CHROMIUM_ASSET}" \
-              --target arm64 \
-              --latest=false \
-              --title "linux-arm64 builtin Chromium (137.0.7151.55)" \
-              --notes "$MIRROR_NOTES"
-          else
-            gh release upload "$ARM64_CHROMIUM_TAG" "/tmp/${ARM64_CHROMIUM_ASSET}" --clobber
-          fi
-          rm -f "/tmp/${ARM64_CHROMIUM_ASSET}"
-          echo "✔ Mirrored ${ARM64_CHROMIUM_ASSET} to release '${ARM64_CHROMIUM_TAG}'."
+          echo "✘ Release '${ARM64_CHROMIUM_TAG}' missing ${ARM64_CHROMIUM_ASSET} or SHA256 mismatch (got '${DIGEST}', expected 'sha256:${ARM64_CHROMIUM_SHA256}')." >&2
+          exit 1
 
       - name: Resolve tag metadata
         id: meta
@@ -257,7 +238,7 @@ jobs:
             else
               COMMITS="$(git log --no-merges --oneline -n 10 HEAD | sed 's/^/- /')"
             fi
-            NOTES="$(printf '> 基于 [ocsjs/ocs-desktop %s](https://github.com/ocsjs/ocs-desktop/releases/tag/%s) 的 Linux 维护版本，以 **ARM64 (`aarch64`)** 为主力平台，同时提供 **`x86_64`** 预编译包（`.deb` / `.AppImage`）。\n>\n> - 已合入上游 [PR #113](https://github.com/ocsjs/ocs-desktop/pull/113)（`linux-arm64` 内置 Chromium 137 适配及架构白名单放行）。\n> - 内置浏览器 `chrome-linux-arm64.zip` 镜像托管于本仓库 [`arm64-chromium`](https://github.com/%s/releases/tag/arm64-chromium) Release。\n\n### 维护改动（相对上游 %s）\n%s\n' \
+            NOTES="$(printf '> 基于 [ocsjs/ocs-desktop %s](https://github.com/ocsjs/ocs-desktop/releases/tag/%s) 的 Linux 维护版本，以 **ARM64 (`aarch64`)** 为主力平台，同时提供 **`x86_64`** 预编译包（`.deb` / `.AppImage`）。\n>\n> - 已合入上游 [PR #113](https://github.com/ocsjs/ocs-desktop/pull/113)（`linux-arm64` 内置浏览器适配及架构白名单放行），并升级为带 **H.264/AAC 解码与 V4L2 硬件解码** 的开源 Chromium 154。\n> - 内置浏览器 `chrome-linux-arm64.zip` 独立托管于本仓库 [`arm64-chromium`](https://github.com/%s/releases/tag/arm64-chromium) Release，默认启用 `AcceleratedVideoDecoder` + `PreferV4L2VideoAcceleration`。\n\n### 维护改动（相对上游 %s）\n%s\n' \
               "$UPSTREAM_TAG" "$UPSTREAM_TAG" "${GITHUB_REPOSITORY}" "$UPSTREAM_TAG" "${COMMITS:-- （无额外提交）}")"
             ARGS=(
               "$TAG_NAME"

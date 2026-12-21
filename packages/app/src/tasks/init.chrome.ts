@@ -23,9 +23,27 @@ import {
 	fullVerifyChromeIntegrity,
 	missingChromeKeyFiles
 } from './chrome.integrity';
+import { BUILTIN_CHROME_SHA256, resolveCftPlatform } from '@ocs-desktop/common';
 import type { BuiltinChromeInstallProgress, ChromeIntegrityResult } from '@ocs-desktop/common';
 
 const logger = Logger('chrome-init');
+const CHROME_SOURCE_SHA256_FILENAME = '.ocs-source-sha256';
+
+function getExpectedBuiltinChromeSha256(): string | undefined {
+	try {
+		return BUILTIN_CHROME_SHA256[resolveCftPlatform()];
+	} catch {
+		return undefined;
+	}
+}
+
+function readInstalledChromeSourceSha256(chromeDir: string): string | undefined {
+	try {
+		return fs.readFileSync(path.join(chromeDir, CHROME_SOURCE_SHA256_FILENAME), 'utf-8').trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 /** 兼容旧引用：类型定义已上移至 @ocs-desktop/common types.ts（跨进程事件契约） */
 export type { BuiltinChromeInstallProgress };
@@ -77,6 +95,16 @@ async function extractAndConfigureBuiltinChrome(
 	onProgress?.({ phase: 'configure', message: '正在配置浏览器环境...' });
 	ensureChromeExecutablePermission(chromeFinalPath);
 	migrateLegacyBuiltinBrowserPath(chromeFinalPath);
+
+	// 记录当前解压来源的压缩包 SHA256，供后续内置浏览器升级时自动识别并替换旧版本
+	const expectedSourceSha = getExpectedBuiltinChromeSha256();
+	if (expectedSourceSha) {
+		try {
+			fs.writeFileSync(path.join(chromeRuntimePath, 'chrome', CHROME_SOURCE_SHA256_FILENAME), expectedSourceSha + '\n');
+		} catch (e) {
+			logger.warn('写入内置浏览器来源哈希标记失败：' + String(e));
+		}
+	}
 
 	// 生成完整性基准清单（逐文件 SHA256）：此后杀软删改浏览器文件均可被启动前校验检出。
 	// 清单写失败不阻断安装（降级为关键文件存在性检查）
@@ -223,11 +251,25 @@ export async function initChrome(_win: BrowserWindow): Promise<boolean> {
 		const chromeRuntimePath = path.join(app.getPath('userData'), 'bin', 'chrome');
 
 		const chromeFinalPath = getBuiltinChromeRuntimePath();
+		const chromeDir = path.join(chromeRuntimePath, 'chrome');
 		if (fs.existsSync(chromeFinalPath)) {
-			ensureChromeExecutablePermission(chromeFinalPath);
-			migrateLegacyBuiltinBrowserPath(chromeFinalPath);
-			logger.log(`内置浏览器已存在，无需初始化`);
-			return false;
+			// linux-arm64 内置浏览器包哈希变更（如从无 H.264 旧版升级到 V4L2+H.264/AAC 新版）时自动替换
+			const expectedSha = process.platform === 'linux' && process.arch === 'arm64' ? getExpectedBuiltinChromeSha256() : undefined;
+			const installedSha = expectedSha ? readInstalledChromeSourceSha256(chromeDir) : undefined;
+			if (!expectedSha || installedSha === expectedSha) {
+				ensureChromeExecutablePermission(chromeFinalPath);
+				migrateLegacyBuiltinBrowserPath(chromeFinalPath);
+				logger.log(`内置浏览器已存在，无需初始化`);
+				return false;
+			}
+			logger.info('检测到 linux-arm64 内置浏览器已更新，将自动重新下载并替换', {
+				installedSha: installedSha || '(旧版无标记)',
+				expectedSha
+			});
+			fs.rmSync(chromeDir, { recursive: true, force: true });
+			fs.rmSync(path.join(chromeRuntimePath, 'chrome.zip'), { force: true });
+			fs.rmSync(path.join(chromeRuntimePath, 'chrome.zip.downloading'), { force: true });
+			fs.rmSync(path.join(chromeRuntimePath, 'chrome_temp'), { recursive: true, force: true });
 		}
 
 		fs.mkdirSync(chromeRuntimePath, { recursive: true });
