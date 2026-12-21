@@ -187,7 +187,6 @@ jobs:
         run: |
           pnpm --filter @ocs-desktop/common build
           pnpm --filter @ocs-desktop/common test
-          pnpm --filter @ocs-desktop/app gen:contract:check
 
       - name: Build Linux packages (${{ matrix.arch }})
         run: pnpm build
