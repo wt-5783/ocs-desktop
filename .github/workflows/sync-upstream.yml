@@ -1,0 +1,87 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    # 每天 UTC 01:00（北京时间 09:00）自动检查上游 ocsjs/ocs-desktop 新版本，
+    # 比 arch-arm-repo（UTC 02:00 / 北京时间 10:00）早 1 小时完成同步与预编译发布
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: '指定同步的上游版本标签（留空则自动检测最新正式 Release）'
+        required: false
+        default: ''
+        type: string
+      include_prereleases:
+        description: '是否同步预发布版'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      force_release:
+        description: '即使当前上游版本已发布过，也强制创建新的修订 Release'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream-arm64
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      new_tag: ${{ steps.sync.outputs.new_tag }}
+    steps:
+      - name: Checkout arm64 branch
+        uses: actions/checkout@v4
+        with:
+          ref: arm64
+          fetch-depth: 0
+          # 若上游修改了 .github/workflows/*，默认 GITHUB_TOKEN 无法推送 workflow 改动；
+          # 在仓库 Secrets 中配置带 repo + workflow 权限的 SYNC_TOKEN 即可全自动同步。
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Sync upstream and tag release
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          UPSTREAM_REPO: ocsjs/ocs-desktop
+          FORK_REPO: ${{ github.repository }}
+          ARM64_BRANCH: arm64
+          TARGET_TAG: ${{ inputs.target_tag || '' }}
+          INCLUDE_PRERELEASES: ${{ inputs.include_prereleases || 'false' }}
+          FORCE_RELEASE: ${{ inputs.force_release || 'false' }}
+          OPEN_ISSUE_ON_CONFLICT: 'true'
+        run: |
+          set -euo pipefail
+          BEFORE_TAG="$(git tag -l 'arm64-v*' --sort=-creatordate | head -n 1 || true)"
+          bash scripts/sync-upstream.sh
+          AFTER_TAG="$(git tag -l 'arm64-v*' --sort=-creatordate | head -n 1 || true)"
+          if [ -n "$AFTER_TAG" ] && [ "$AFTER_TAG" != "$BEFORE_TAG" ]; then
+            echo "new_tag=${AFTER_TAG}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-release:
+    needs: sync
+    if: needs.sync.outputs.new_tag != ''
+    uses: ./.github/workflows/publish-arm64-release.yml
+    with:
+      tag: ${{ needs.sync.outputs.new_tag }}
+    permissions:
+      contents: write

@@ -1,0 +1,276 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'arm64-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建并上传预编译包的标签（留空则自动选取最新 arm64-v* 标签）'
+        required: false
+        default: ''
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-arm64-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  ARM64_CHROMIUM_TAG: arm64-chromium
+  ARM64_CHROMIUM_ASSET: chrome-linux-arm64.zip
+  ARM64_CHROMIUM_SHA256: e9549315967f05e608478bc377e7b37cdec21ef86105277e185902437009068c
+  ARM64_CHROMIUM_SOURCE_URL: https://github.com/KevinXu07/ocs-desktop/releases/download/arm64-chromium/chrome-linux-arm64.zip
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      upstream_tag: ${{ steps.meta.outputs.upstream_tag }}
+      semver: ${{ steps.meta.outputs.semver }}
+      rev: ${{ steps.meta.outputs.rev }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      skip_build: ${{ steps.meta.outputs.skip_build }}
+    steps:
+      - name: Checkout arm64 branch
+        uses: actions/checkout@v4
+        with:
+          ref: arm64
+          fetch-depth: 0
+
+      - name: Ensure arm64-chromium mirror Release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$ARM64_CHROMIUM_TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ARM64_CHROMIUM_ASSET"; then
+            echo "✔ Mirror release '${ARM64_CHROMIUM_TAG}' already contains ${ARM64_CHROMIUM_ASSET}."
+            exit 0
+          fi
+
+          echo "==> Downloading ${ARM64_CHROMIUM_ASSET} from upstream PR #113 release..."
+          curl -fL --retry 3 -o "/tmp/${ARM64_CHROMIUM_ASSET}" "$ARM64_CHROMIUM_SOURCE_URL"
+          ACTUAL_SHA="$(sha256sum "/tmp/${ARM64_CHROMIUM_ASSET}" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA" != "$ARM64_CHROMIUM_SHA256" ]; then
+            echo "✘ SHA256 mismatch: expected ${ARM64_CHROMIUM_SHA256}, got ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+
+          if ! gh release view "$ARM64_CHROMIUM_TAG" >/dev/null 2>&1; then
+            MIRROR_NOTES="$(printf 'Mirrored linux-arm64 builtin Chromium 137.0.7151.55 for OCS Desktop (originally built for [ocsjs/ocs-desktop#113](https://github.com/ocsjs/ocs-desktop/pull/113) by KevinXu07).\n\n- Layout: `chrome-linux-arm64/chrome`\n- RUNPATH: `$ORIGIN`\n- Highest glibc symbol: 2.25 (Debian 11 sysroot, stripped)\n- `--load-extension` retained\n- SHA256: `%s`\n' "$ARM64_CHROMIUM_SHA256")"
+            gh release create "$ARM64_CHROMIUM_TAG" "/tmp/${ARM64_CHROMIUM_ASSET}" \
+              --target arm64 \
+              --latest=false \
+              --title "linux-arm64 builtin Chromium (137.0.7151.55)" \
+              --notes "$MIRROR_NOTES"
+          else
+            gh release upload "$ARM64_CHROMIUM_TAG" "/tmp/${ARM64_CHROMIUM_ASSET}" --clobber
+          fi
+          rm -f "/tmp/${ARM64_CHROMIUM_ASSET}"
+          echo "✔ Mirrored ${ARM64_CHROMIUM_ASSET} to release '${ARM64_CHROMIUM_TAG}'."
+
+      - name: Resolve tag metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            TAG_NAME="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG_NAME="$REF_NAME"
+          else
+            TAG_NAME="$(git tag -l 'arm64-v*' --sort=-creatordate | head -n 1)"
+          fi
+          [ -n "$TAG_NAME" ] || { echo "No arm64-v* tag found" >&2; exit 1; }
+
+          # arm64-v3.14.1-1 -> UPSTREAM_TAG=v3.14.1, SEMVER=3.14.1, REV=1
+          BODY="${TAG_NAME#arm64-}"
+          REV="${BODY##*-}"
+          UPSTREAM_TAG="${BODY%-*}"
+          SEMVER="${UPSTREAM_TAG#v}"
+          if [[ "$UPSTREAM_TAG" == *-* ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+
+          SKIP_BUILD=false
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            if gh release view "$TAG_NAME" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'SHA256SUMS'; then
+              echo "✔ Release ${TAG_NAME} already has SHA256SUMS published; skipping duplicate build."
+              SKIP_BUILD=true
+            fi
+          fi
+
+          {
+            echo "tag=${TAG_NAME}"
+            echo "upstream_tag=${UPSTREAM_TAG}"
+            echo "semver=${SEMVER}"
+            echo "rev=${REV}"
+            echo "prerelease=${PRERELEASE}"
+            echo "skip_build=${SKIP_BUILD}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.skip_build != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            eb_arch: arm64
+            deb_arch: arm64
+            appimage_arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: x86_64
+            eb_arch: x64
+            deb_arch: amd64
+            appimage_arch: x86_64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3 pkg-config dpkg fakeroot \
+            libsecret-1-dev libglib2.0-dev
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.14"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "store_path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store_path }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.arch }}-pnpm-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run ARM64 compatibility checks and unit tests
+        run: |
+          pnpm --filter @ocs-desktop/common build
+          pnpm --filter @ocs-desktop/common test
+          pnpm --filter @ocs-desktop/app gen:contract:check
+
+      - name: Build Linux packages (${{ matrix.arch }})
+        run: pnpm build
+        env:
+          USE_HARD_LINKS: false
+          PLATFORM: linux
+          ARCH: ${{ matrix.eb_arch }}
+
+      - name: Verify and stage release assets
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
+        run: |
+          set -euo pipefail
+          ls -lh releases/
+          mkdir -p release-assets
+
+          DEB_FILE="releases/ocs-${SEMVER}-setup-linux-${DEB_ARCH}.deb"
+          APPIMAGE_FILE="releases/ocs-${SEMVER}-setup-linux-${APPIMAGE_ARCH}.AppImage"
+
+          test -f "$DEB_FILE" || { echo "✘ Missing expected .deb: $DEB_FILE" >&2; exit 1; }
+          test -f "$APPIMAGE_FILE" || { echo "✘ Missing expected .AppImage: $APPIMAGE_FILE" >&2; exit 1; }
+
+          echo "==> Inspecting .deb contents:"
+          dpkg-deb -c "$DEB_FILE" | head -n 60
+
+          cp -v "$DEB_FILE" "$APPIMAGE_FILE" release-assets/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocs-desktop-assets-${{ matrix.arch }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.skip_build != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ocs-desktop-assets-*
+          merge-multiple: true
+          path: dist
+
+      - name: Create Release and upload multi-arch assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          UPSTREAM_TAG: ${{ needs.prepare.outputs.upstream_tag }}
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+          REV: ${{ needs.prepare.outputs.rev }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            if git rev-parse --verify --quiet "refs/tags/${UPSTREAM_TAG}" >/dev/null; then
+              COMMITS="$(git log --no-merges --oneline "${UPSTREAM_TAG}..HEAD" | sed 's/^/- /')"
+            else
+              COMMITS="$(git log --no-merges --oneline -n 10 HEAD | sed 's/^/- /')"
+            fi
+            NOTES="$(printf '> 基于 [ocsjs/ocs-desktop %s](https://github.com/ocsjs/ocs-desktop/releases/tag/%s) 的 Linux 维护版本，以 **ARM64 (`aarch64`)** 为主力平台，同时提供 **`x86_64`** 预编译包（`.deb` / `.AppImage`）。\n>\n> - 已合入上游 [PR #113](https://github.com/ocsjs/ocs-desktop/pull/113)（`linux-arm64` 内置 Chromium 137 适配及架构白名单放行）。\n> - 内置浏览器 `chrome-linux-arm64.zip` 镜像托管于本仓库 [`arm64-chromium`](https://github.com/%s/releases/tag/arm64-chromium) Release。\n\n### 维护改动（相对上游 %s）\n%s\n' \
+              "$UPSTREAM_TAG" "$UPSTREAM_TAG" "${GITHUB_REPOSITORY}" "$UPSTREAM_TAG" "${COMMITS:-- （无额外提交）}")"
+            ARGS=(
+              "$TAG_NAME"
+              --title "OCS Desktop ${UPSTREAM_TAG}-r${REV}"
+              --notes "$NOTES"
+            )
+            if [ "$PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "${ARGS[@]}"
+          fi
+
+          cd dist
+          sha256sum ocs-*.deb ocs-*.AppImage > SHA256SUMS
+          gh release upload "$TAG_NAME" ocs-*.deb ocs-*.AppImage SHA256SUMS --clobber
