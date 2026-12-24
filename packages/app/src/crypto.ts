@@ -23,8 +23,22 @@ const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
 
 // --- 状态 ---
 let masterKey: Buffer | null = null;
+/**
+ * 主密钥是否确实由真实系统密钥环（Linux `v11` / libsecret / KWallet）包裹，
+ * 而非明文回退（`v1:plain:`）或 Chromium `basic_text`（`v10`）。
+ */
+let masterKeyProtectedByKeyring = false;
 /** 初始化 Promise 缓存：保证并发调用（bootstrap 并行任务 / 渲染进程加载前兜底）只执行一次 */
 let initPromise: Promise<void> | null = null;
+
+/**
+ * 判断 Linux Chromium/Electron `os_crypt_async` 密文是否由真实密钥环包裹：
+ * - `v10` 为 basic_text（硬编码 peanuts，未接入系统密钥环）
+ * - `v11` 为真实系统密钥环（Freedesktop Secret Service / gnome-keyring / KWallet）
+ */
+export function isLinuxKeyringBlob(blob: Buffer): boolean {
+	return blob.length >= 3 && blob.toString('ascii', 0, 3) === 'v11';
+}
 
 /**
  * 将 Buffer 转为 TS 5.7+ 兼容的 Uint8Array<ArrayBuffer>
@@ -78,6 +92,7 @@ async function resolveMasterKey(): Promise<void> {
 			const blob = Buffer.from(content.slice(KEY_PREFIX_SS.length), 'base64');
 			const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(blob);
 			masterKey = Buffer.from(result, 'hex');
+			masterKeyProtectedByKeyring = isLinuxKeyringBlob(blob);
 			// OS 密钥轮换（key rotation）：异步重写包裹，不阻塞启动
 			if (shouldReEncrypt) {
 				wrapAndStoreKey(keyFile).catch((e) => logger.warn('密钥轮换重写失败', e));
@@ -87,6 +102,7 @@ async function resolveMasterKey(): Promise<void> {
 		}
 		if (content.startsWith(KEY_PREFIX_PLAIN)) {
 			masterKey = Buffer.from(content.slice(KEY_PREFIX_PLAIN.length), 'hex');
+			masterKeyProtectedByKeyring = false;
 			// 安全升级：历史版本因 ready 前误判 safeStorage 不可用而写入了明文密钥，
 			// 此处可用时立即重新包裹为 v1:ssa:（数据无需变动，密钥不变）
 			if (await safeStorage.isAsyncEncryptionAvailable()) {
@@ -136,13 +152,16 @@ async function readKeytarKey(): Promise<Buffer | null> {
 async function wrapAndStoreKey(keyFile: string): Promise<void> {
 	if (!masterKey) return;
 	let content: string;
+	let protectedByKeyring = false;
 	if (await safeStorage.isAsyncEncryptionAvailable()) {
 		const wrapped = await safeStorage.encryptStringAsync(masterKey.toString('hex'));
 		content = KEY_PREFIX_SS + wrapped.toString('base64');
+		protectedByKeyring = isLinuxKeyringBlob(wrapped);
 	} else {
 		content = KEY_PREFIX_PLAIN + masterKey.toString('hex');
 	}
 	fs.writeFileSync(keyFile, content, { mode: 0o600 });
+	masterKeyProtectedByKeyring = protectedByKeyring;
 }
 
 /**
@@ -150,6 +169,25 @@ async function wrapAndStoreKey(keyFile: string): Promise<void> {
  */
 export function isCryptoReady(): boolean {
 	return masterKey !== null;
+}
+
+/**
+ * 获取 Linux 密钥环后端（非 Linux 平台返回 undefined）。
+ *
+ * Electron 同步 API `safeStorage.getSelectedStorageBackend()` 在 Linux 上仅匹配
+ * `XDG_CURRENT_DESKTOP` 白名单（GNOME/KDE/XFCE 等），在 Denial/Hyprland/Sway/niri 等
+ * Wayland 桌面上即使 `org.freedesktop.secrets`（gnome-keyring/kwallet）已就绪也会误返回
+ * `'basic_text'`。而实际加解密走的是 `safeStorage.*Async()`（`os_crypt_async` 的
+ * `FreedesktopSecretKeyProvider`），不依赖桌面白名单即可使用真实密钥环生成 `v11` 密文。
+ * 若主密钥已确认由 `v11` 密钥环密文包裹，则修正返回 `'gnome_libsecret'`，消除误报。
+ */
+export function getStorageBackend(): ReturnType<typeof safeStorage.getSelectedStorageBackend> | undefined {
+	if (process.platform !== 'linux') return undefined;
+	const backend = safeStorage.getSelectedStorageBackend();
+	if ((backend === 'basic_text' || backend === 'unknown') && masterKeyProtectedByKeyring) {
+		return 'gnome_libsecret';
+	}
+	return backend;
 }
 
 /**

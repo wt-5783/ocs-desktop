@@ -1,4 +1,4 @@
-import { app, shell, clipboard, safeStorage, nativeTheme } from 'electron';
+import { app, shell, clipboard, nativeTheme } from 'electron';
 import { Logger } from '../logger';
 import { autoLaunch } from '../tasks/auto.launch';
 import type { AxiosRequestConfig } from 'axios';
@@ -31,6 +31,7 @@ import {
 	encryptRenderString,
 	decryptRenderString,
 	isCryptoReady,
+	getStorageBackend,
 	encryptWithPassword,
 	decryptWithPassword,
 	isPasswordEncrypted
@@ -182,7 +183,7 @@ export const methods = {
 	 * 获取 Linux 密钥环后端（'basic_text' 表示无可用密钥环，如 gnome-keyring/kwallet）。
 	 * 非 Linux 平台返回 undefined（该 API 仅 Linux 有意义）。
 	 */
-	getStorageBackend: () => (process.platform === 'linux' ? safeStorage.getSelectedStorageBackend() : undefined),
+	getStorageBackend: () => getStorageBackend(),
 	getDisplayEnv: () => {
 		// Linux 打包版：Chromium 沙箱会清理渲染进程环境变量（DISPLAY 丢失），
 		// worker 由渲染进程 fork 继承残缺 env，内置 Chrome 报 "Missing X server"。
