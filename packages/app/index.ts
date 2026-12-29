@@ -7,6 +7,7 @@ import { initStore } from './src/tasks/init.store';
 import { autoLaunch } from './src/tasks/auto.launch';
 import { createWindow } from './src/window';
 import { bindTrayWindow, createTray, isAppQuitting, quitApp } from './src/tray';
+import { StoreData } from './src/store';
 import { globalListenerRegister } from './src/tasks/global.listener';
 import { isLinuxSandboxUnavailable, task } from './src/utils';
 import { handleError } from './src/tasks/error.handler';
