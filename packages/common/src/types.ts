@@ -8,16 +8,19 @@ import type { Cookie, LaunchOptions } from 'playwright-core';
 import type { AutomationScript } from './scripts/script';
 import type { Config } from './scripts/interface';
 import type { UpdateInformationResource } from './api';
+import type { DEFAULT_APP_STORE } from './defaults';
 
 /** 生成产物（remote-methods.generated.ts）所需的类型转发 */
 export type { ValidBrowser } from './interface';
 export type { SystemScriptPhase } from './scripts/script';
 
-/** 应用持久化存储结构（主进程 electron-store 与渲染进程共享） */
-export interface AppStore {
+/** 应用持久化存储结构（主进程 electron-store 与渲染进程共享）。
+ *  静态默认值字段（window/server/updater/scriptResources）由 DEFAULT_APP_STORE 自动推导，
+ *  运行时字段（name/version/paths/render）显式声明 */
+export type AppStore = typeof DEFAULT_APP_STORE & {
 	name: string;
 	version: string;
-	/** 路径数据 */
+	/** 路径数据（依赖 Electron 运行时，仅主进程计算） */
 	paths: {
 		'app-path': string;
 		'user-data-path': string;
@@ -31,40 +34,30 @@ export interface AppStore {
 		/** 加载拓展路径 */
 		extensionsFolder: string;
 	};
-	/** 窗口设置 */
-	window: {
-		/** 窗口置顶 */
-		alwaysOnTop: boolean;
-		/** 开机自启 */
-		autoLaunch: boolean;
-		/** 后台运行：关闭窗口时自动隐藏到系统托盘，浏览器保持运行 */
-		hideToTrayOnClose: boolean;
-	};
-	/** 本地服务器数据 */
-	server: {
-		port: number;
-		authToken: string;
-	};
-	/** 更新设置（测试/调试用途，正式用户留空即为线上默认） */
-	updater: {
-		/** 自定义更新源目录（latest.yml 所在 URL），留空使用构建时 publish.url 默认源 */
-		feedUrl: string;
-		/** 自定义软件信息接口 URL（更新日志来源），留空使用默认 ocs-app-infos.json */
-		infosUrl: string;
-		/** 允许降级/同版本覆盖安装（重复测试用，对应 electron-updater allowDowngrade） */
-		allowDowngrade: boolean;
-		/** 强制指定内置浏览器下载源（'' 默认按优先级降级；npmmirror/official/ocs-cdn 用于测试下载链路） */
-		chromeSource: string;
-		/** 手动 HTTP 代理（如 http://127.0.0.1:7890），优先级高于系统代理自动检测；留空走自动检测 */
-		proxyUrl: string;
-	};
-	/** 脚本资源覆盖（开发者设置-脚本调试，留空使用默认线上地址 OCS_SCRIPT_RESOURCES） */
-	scriptResources: {
-		/** OCS index 脚本地址 */
-		index: string;
-	};
 	/** 渲染进程数据（磁盘上可能为加密后的字符串，由主进程解密） */
 	render: { [x: string]: any };
+};
+
+/** 用户脚本通用信息（搜索/详情接口归一化后的结构） */
+export interface CommonUserScript {
+	id: number;
+	url: string;
+	name: string;
+	code_url: string;
+	license: string;
+	version: string;
+	description: string;
+	authors: {
+		name: string;
+		url: string;
+		avatar?: string;
+	}[];
+	/** 评分 */
+	ratings: number;
+	daily_installs: number;
+	total_installs: number;
+	create_time: number;
+	update_time: number;
 }
 
 /** 用户脚本（渲染进程持久化结构） */
@@ -87,6 +80,9 @@ export interface UserScripts {
 	/** 脚本信息上次更新时间（最新版本、描述等信息），0 表示从未更新 */
 	lastInfoUpdateTime?: number;
 }
+
+/** 渲染进程持久化的用户脚本（含可选的接口元数据） */
+export type StoreUserScript = { info?: CommonUserScript } & Omit<UserScripts, 'info'>;
 
 /** 自动化脚本的纯数据形态（跨进程传输时丢失方法/事件，仅保留数据字段） */
 export type RawAutomationScript = Pick<AutomationScript, 'configs' | 'name' | 'icon' | 'needOCR'>;
@@ -316,8 +312,8 @@ export interface IpcEventMap {
 	'system-theme-change': [dark: boolean];
 	/** 更新包下载进度（electron-updater download-progress，参数对齐 download 格式） */
 	'update-download': [bytesPerSecond: number, totalLength: number, transferred: number];
-	/** 检测到新版本（含更新日志 markdown） */
-	'detect-new-app-version': [info: UpdateInformationResource];
+	/** 检测到新版本（含更新日志 markdown；manual 标记用户主动检查更新，关闭自动更新后仅放行手动检查） */
+	'detect-new-app-version': [info: UpdateInformationResource, manual?: boolean];
 	/** 在软件内定位显示指定浏览器（本地服务 HTTP 接口触发） */
 	'show-browser-in-app': [uid: string];
 	/** 系统关联/拖入打开文件（未找到文件参数时为 undefined） */
